@@ -454,8 +454,11 @@ def apply_app_update(new_exe: str) -> None:
         # DETACHED_PROCESS so the new copy is not a child of this one and does
         # not die with it; CREATE_NEW_PROCESS_GROUP so it gets no Ctrl-C from us.
         flags = 0x00000008 | 0x00000200
+        # Without the reset, PyInstaller takes the new copy for a helper of this
+        # one and runs it out of this one's unpacked files.
         subprocess.Popen([cur], close_fds=True, creationflags=flags,
-                         cwd=os.path.dirname(cur))
+                         cwd=os.path.dirname(cur),
+                         env={**os.environ, "PYINSTALLER_RESET_ENVIRONMENT": "1"})
     except OSError as e:
         raise UpdateError(
             f"The new version is installed but would not start ({e}). "

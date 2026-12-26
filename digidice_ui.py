@@ -22,6 +22,25 @@ BLUE = "#075bfa"
 PURPLE = "#7021b9"
 RED = "#c52230"
 
+_scale = 1.0
+
+
+def set_scale(root):
+    """Match the display's scaling. Tk sizes fonts in points, so they follow it
+    by themselves; sizes in pixels don't, and every one goes through px()."""
+    global _scale
+    _scale = max(1.0, round(root.winfo_fpixels("1i") / 96 * 20) / 20)
+
+
+def px(size):
+    """A size given for 100% scaling, in this display's pixels."""
+    return round(size * _scale)
+
+
+def scaled(points, x=0, y=0):
+    """Icon coordinates given for 100% scaling, placed at x, y."""
+    return [(y if i % 2 else x) + px(v) for i, v in enumerate(points)]
+
 
 def animations_enabled():
     """Honor Windows' 'Animation effects' accessibility preference."""
@@ -38,7 +57,7 @@ def blend(a, b, amount):
 
 
 def rounded(canvas, x, y, w, h, radius=10, **kwargs):
-    r = min(radius, w / 2, h / 2)
+    r = min(px(radius), w / 2, h / 2)
     return canvas.create_polygon(
         x+r, y, x+w-r, y, x+w, y, x+w, y+r, x+w, y+h-r,
         x+w, y+h, x+w-r, y+h, x+r, y+h, x, y+h, x, y+h-r,
@@ -52,13 +71,14 @@ def label(parent, text="", size=11, color=TEXT, bold=False, **kwargs):
 
 
 def theme(root):
+    set_scale(root)
     root.configure(bg=BG)
     root.option_add("*Font", ("Segoe UI", 10))
     style = ttk.Style(root)
     style.theme_use("clam")
     style.configure("TCombobox", fieldbackground=PANEL, background=PANEL,
                     foreground=TEXT, arrowcolor=CYAN, bordercolor=BORDER,
-                    lightcolor=BORDER, darkcolor=BORDER, padding=7)
+                    lightcolor=BORDER, darkcolor=BORDER, padding=px(7), arrowsize=px(14))
     style.map("TCombobox", fieldbackground=[("disabled", BG), ("readonly", PANEL)],
               foreground=[("disabled", MUTED)], selectbackground=[("!disabled", BLUE)])
     root.option_add("*TCombobox*Listbox.background", PANEL)
@@ -71,19 +91,20 @@ def theme(root):
     for name in ("Horizontal.TScrollbar", "Vertical.TScrollbar"):
         style.configure(name, background=BORDER, troughcolor=BG, bordercolor=BG,
                         darkcolor=BORDER, lightcolor=BORDER, arrowcolor=MUTED,
-                        borderwidth=0, arrowsize=12)
+                        borderwidth=0, arrowsize=px(12))
         style.map(name, background=[("active", "#47748c"), ("!active", BORDER)])
 
 
 class Button(tk.Canvas):
     """Rounded button with 90ms hover, instant press, and keyboard activation.
+    Sizes are given for 100% scaling.
 
     Commands execute on release inside the button, once per click. Animation
     never delays a command. A new state cancels the previous visual tween.
     """
     def __init__(self, parent, text, command=None, color=PANEL, height=42,
                  width=160, size=11, enabled=True, navigation=False, **kwargs):
-        super().__init__(parent, bg=parent.cget("bg"), height=height, width=width,
+        super().__init__(parent, bg=parent.cget("bg"), height=px(height), width=px(width),
                          highlightthickness=0, takefocus=True, **kwargs)
         self.text, self.command, self.color = text, command, color
         self.size, self.enabled = size, enabled
@@ -123,33 +144,33 @@ class Button(tk.Canvas):
     def _draw(self):
         self.delete("all")
         w, h = self.winfo_width(), self.winfo_height()
-        inset = 2 if self.pressed else 0
+        inset = px(2) if self.pressed else 0
         edge = CYAN if self.focused else (blend(self.color, "#ffffff", .4) if self.hover else BORDER)
         if self.navigation:
             self.create_rectangle(0, 0, w, h, fill=self._fill,
                                   outline=CYAN if self.focused else self._fill)
             if self.selected:
-                self.create_rectangle(0, 0, 4, h, fill=ORANGE, outline=ORANGE)
+                self.create_rectangle(0, 0, px(4), h, fill=ORANGE, outline=ORANGE)
         else:
             rounded(self, 1+inset, 1+inset, max(1, w-3-2*inset), max(1, h-3-2*inset),
-                    fill=self._fill, outline=edge, width=2 if self.focused else 1)
+                    fill=self._fill, outline=edge, width=px(2) if self.focused else px(1))
         ink = TEXT if self.enabled else "#7890a3"
-        y = h/2 + (1 if self.pressed else 0)
+        y = h/2 + (px(1) if self.pressed else 0)
         icon = self.text[0] if self.text.startswith(("↑", "▧")) else None
         caption = self.text[1:].strip() if icon else self.text
         if icon:
-            x = 22 if self.navigation else (w-self._font.measure(caption)-36)/2
+            x = px(22) if self.navigation else (w-self._font.measure(caption)-px(36))/2
             if icon == "↑":
-                self.create_line(x+4, y+4, x+4, y+10, x+24, y+10, x+24, y+4, fill=ink, width=2)
-                self.create_line(x+14, y+5, x+14, y-11, fill=ink, width=2)
-                self.create_line(x+7, y-4, x+14, y-11, x+21, y-4, fill=ink, width=2)
+                self.create_line(scaled((4, 4, 4, 10, 24, 10, 24, 4), x, y), fill=ink, width=px(2))
+                self.create_line(scaled((14, 5, 14, -11), x, y), fill=ink, width=px(2))
+                self.create_line(scaled((7, -4, 14, -11, 21, -4), x, y), fill=ink, width=px(2))
             else:
-                self.create_rectangle(x+2, y-10, x+26, y+10, outline=ink, width=2)
-                self.create_line(x+4, y+8, x+11, y-1, x+16, y+4, x+21, y-2, x+25, y+4, fill=ink, width=2)
-                self.create_oval(x+18, y-7, x+21, y-4, fill=ink, outline=ink)
-            self.create_text(x+36, y, text=caption, anchor="w", fill=ink, font=self._font)
+                self.create_rectangle(scaled((2, -10, 26, 10), x, y), outline=ink, width=px(2))
+                self.create_line(scaled((4, 8, 11, -1, 16, 4, 21, -2, 25, 4), x, y), fill=ink, width=px(2))
+                self.create_oval(scaled((18, -7, 21, -4), x, y), fill=ink, outline=ink)
+            self.create_text(x+px(36), y, text=caption, anchor="w", fill=ink, font=self._font)
         else:
-            self.create_text(26 if self.navigation else w/2, y, text=caption,
+            self.create_text(px(26) if self.navigation else w/2, y, text=caption,
                              anchor="w" if self.navigation else "center", fill=ink, font=self._font)
 
     def _animate(self, immediate=False):
@@ -363,7 +384,7 @@ class Card:
         self.body.bind("<Configure>", lambda e: page.schedule(), add="+")
 
     def place_at(self, x, y, width):
-        canvas, p = self.page.canvas, self.padding
+        canvas, p = self.page.canvas, px(self.padding)
         height = self.body.winfo_reqheight() + p*2
         canvas.coords(self._window, x + p, y + p)
         canvas.itemconfigure(self._window, width=max(1, width - p*2))
@@ -413,11 +434,11 @@ class Scroller(tk.Frame):
             self.after_cancel(self._job)
             self._job = None
         canvas = self.canvas
-        left, top, right, bottom = self.MARGIN
+        left, top, right, bottom = map(px, self.MARGIN)
         width = max(1, canvas.winfo_width() - left - right)
         y = top
         for card, gap in self.entries:
-            y += card.place_at(left, y, width) + gap
+            y += card.place_at(left, y, width) + px(gap)
         canvas.configure(scrollregion=(0, 0, canvas.winfo_width(), y + bottom))
 
     def _scrollbar(self, first, last):
@@ -441,8 +462,9 @@ class StatusBar(tk.Canvas):
     def __init__(self, parent, smoke):
         super().__init__(parent, bg=BG, highlightthickness=0, height=1)
         self.progress = ttk.Progressbar(self, mode="determinate", maximum=100)
-        self._bar = self.create_window(self.MARGIN, 0, window=self.progress, anchor="nw", state="hidden")
-        self._text = self.create_text(self.MARGIN, 0, anchor="nw", fill=MUTED, font=("Segoe UI", 10))
+        self.margin = px(self.MARGIN)
+        self._bar = self.create_window(self.margin, 0, window=self.progress, anchor="nw", state="hidden")
+        self._text = self.create_text(self.margin, 0, anchor="nw", fill=MUTED, font=("Segoe UI", 10))
         self.status = CanvasText(self, self._text, self._layout)
         self.bind("<Configure>", lambda e: self._layout(), add="+")
         smoke.attach(self)
@@ -452,18 +474,18 @@ class StatusBar(tk.Canvas):
         self._layout()
 
     def _layout(self):
-        width = max(1, self.winfo_width() - self.MARGIN*2)
-        y = 2
+        width = max(1, self.winfo_width() - self.margin*2)
+        y = px(2)
         if self.itemcget(self._bar, "state") == "normal":
-            self.coords(self._bar, self.MARGIN, y)
+            self.coords(self._bar, self.margin, y)
             self.itemconfigure(self._bar, width=width)
-            y += self.progress.winfo_reqheight() + 5
-        self.coords(self._text, self.MARGIN, y)
+            y += self.progress.winfo_reqheight() + px(5)
+        self.coords(self._text, self.margin, y)
         self.itemconfigure(self._text, width=width)
         box = self.bbox(self._text)
         if box and self.itemcget(self._text, "text"):
             y = box[3]
-        height = y + 8
+        height = y + px(8)
         if int(float(self.cget("height"))) != height:
             self.configure(height=height)
 
@@ -494,7 +516,7 @@ class Screens(tk.Canvas):
             page.place_forget()
         page = self.pages[index]
         direction = 1 if previous is None or index > previous else -1
-        distance = 22 * direction if self.motion and previous is not None else 0
+        distance = px(22) * direction if self.motion and previous is not None else 0
         page.place(x=distance, y=0, relwidth=1, relheight=1)
         page.lift()
         if not distance:

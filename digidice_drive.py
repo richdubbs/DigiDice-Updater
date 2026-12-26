@@ -22,6 +22,7 @@ DRIVE_FIXED = 3
 _VOLUME_NAME_CHARS = 261
 
 TOKENS_DIR_NAME = "Tokens"
+TOKEN_EXTS = (".jpg", ".jpeg")   # what the device's TOKENS screen lists (scanSD())
 
 # Files/folders that indicate a drive is very likely the DigiDice SD card,
 # in priority order (checked in order, first match wins for "confidence").
@@ -138,3 +139,37 @@ def ensure_tokens_folder(drive_letter: str) -> str:
     path = os.path.join(drive_letter, TOKENS_DIR_NAME)
     os.makedirs(path, exist_ok=True)
     return path
+
+
+def _device_order(name: str):
+    """The order of the device's TOKENS screen (token_order()): names that don't
+    start with a letter, then A-Z, ignoring case."""
+    first = name[:1]
+    return (first.upper() if first.isascii() and first.isalpha() else "", name.lower())
+
+
+def token_path(drive_letter: str, name: str) -> str:
+    """Where the token `name` lives on the card. Refuses anything but a plain
+    token file name, so nothing outside <drive>\\Tokens can be reached."""
+    if os.path.basename(name) != name or not name.lower().endswith(TOKEN_EXTS):
+        raise ValueError(f"not a token file name: {name!r}")
+    return os.path.join(drive_letter, TOKENS_DIR_NAME, name)
+
+
+def list_tokens(drive_letter: str) -> List[str]:
+    """File names of the tokens on the card. A card with no Tokens folder has
+    none; a drive that can't be read raises OSError."""
+    try:
+        with os.scandir(os.path.join(drive_letter, TOKENS_DIR_NAME)) as entries:
+            names = [e.name for e in entries
+                     if e.name.lower().endswith(TOKEN_EXTS) and e.is_file()]
+    except FileNotFoundError:
+        if not os.path.isdir(drive_letter):
+            raise
+        return []
+    return sorted(names, key=_device_order)
+
+
+def remove_token(drive_letter: str, name: str) -> None:
+    """Deletes one token from the card, permanently."""
+    os.remove(token_path(drive_letter, name))

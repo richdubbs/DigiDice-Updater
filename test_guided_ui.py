@@ -13,6 +13,7 @@ from unittest.mock import patch
 from PIL import Image, ImageChops
 import digidice_app as gui
 import digidice_image
+import digidice_ui
 import digidice_update
 
 
@@ -36,6 +37,21 @@ class SourceUpdateTests(unittest.TestCase):
             digidice_update.SOURCE_COMPARE_URL.format(revision=local))
 
 
+class AppUpdateTests(unittest.TestCase):
+    def test_the_replacement_starts_with_a_clean_environment(self):
+        with tempfile.TemporaryDirectory() as temp:
+            current, staged = Path(temp) / "app.exe", Path(temp) / "new.exe"
+            current.write_bytes(b"old")
+            staged.write_bytes(b"new")
+            with patch.object(digidice_update, "is_frozen", return_value=True), \
+                    patch.object(digidice_update.sys, "executable", str(current)), \
+                    patch.object(digidice_update.subprocess, "Popen") as start:
+                digidice_update.apply_app_update(str(staged))
+            self.assertEqual(current.read_bytes(), b"new")
+            self.assertEqual(start.call_args.args[0], [str(current)])
+            self.assertEqual(start.call_args.kwargs["env"]["PYINSTALLER_RESET_ENVIRONMENT"], "1")
+
+
 class GuidedUITests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -55,7 +71,7 @@ class GuidedUITests(unittest.TestCase):
     def drain(cls, minimum=.25):
         deadline = time.monotonic() + 5
         until = time.monotonic() + minimum
-        while cls.app.busy or time.monotonic() < until:
+        while cls.app.busy or cls.app.card_loading or time.monotonic() < until:
             cls.app.root.update()
             if time.monotonic() > deadline:
                 raise AssertionError("UI job did not finish")
@@ -137,12 +153,13 @@ class GuidedUITests(unittest.TestCase):
         path = self.image("art.png")
         with Image.open(path) as img:
             expected = digidice_image.resize_token(img)
-            expected.thumbnail((108, 150), Image.Resampling.LANCZOS)
+            expected.thumbnail(gui.preview_size(), Image.Resampling.LANCZOS)
         bad = self.base / "bad.png"
         bad.write_text("not an image")
         self.app.add_images([path, path, str(bad)])
         self.drain()
         self.assertEqual(len(self.app.pending), 1)
+        self.assertEqual(self.app.pending[0].preview.size, expected.size)
         self.assertIsNone(ImageChops.difference(self.app.pending[0].preview, expected).getbbox())
         self.assertEqual(len(self.app.preview_refs), 1)
         self.assertTrue(self.app.upload_btn.enabled)
@@ -259,6 +276,183 @@ class GuidedUITests(unittest.TestCase):
             self.assertNotEqual(button._fill, button.color)
         finally:
             button.destroy()
+
+    def token(self, name, color="blue"):
+        folder = self.drive / "Tokens"
+        folder.mkdir(exist_ok=True)
+        Image.new("RGB", (488, 681), color).save(folder / name, "JPEG")
+        return folder / name
+
+    def card_files(self):
+        return sorted(p.name for p in (self.drive / "Tokens").iterdir())
+
+    def pick(self, *names):
+        a = self.app
+        a.card_list.selection_clear(0, "end")
+        for name in names:
+            index = a.card_names.index(name)
+            a.card_list.selection_set(index)
+            a.card_list.activate(index)
+        a._card_selected()
+        self.drain()
+
+    def reload(self):
+        self.app.refresh_tokens()
+        self.drain()
+
+    def test_lists_the_cards_tokens_as_the_device_orders_them(self):
+        a = self.app
+        self.assertEqual(a.card_names, [])
+        self.assertEqual(a.card_message.cget("text"), "No tokens on your DigiDice yet.")
+        self.assertFalse(a.card_view.winfo_manager())
+        for name in ("Zombie.jpg", "angel.JPEG", "Beast.jpg", "1_1 Soldier.jpg", "_x.jpg"):
+            self.token(name)
+        (self.drive / "Tokens" / "notes.txt").write_text("not a token")
+        (self.drive / "Tokens" / "folder.jpg").mkdir()
+        self.reload()
+        self.assertEqual(a.card_names, ["1_1 Soldier.jpg", "_x.jpg", "angel.JPEG", "Beast.jpg", "Zombie.jpg"])
+        self.assertEqual(list(a.card_list.get(0, "end")), a.card_names)
+        self.assertTrue(a.card_view.winfo_manager())
+        self.assertTrue(a.card_message.cget("text").startswith("5 tokens."))
+        self.assertFalse(a.remove_btn.enabled)
+        self.pick("Beast.jpg")
+        self.assertTrue(a.remove_btn.enabled)
+        self.assertIsNotNone(a.card_image)
+        self.assertEqual(a.card_image.height(), gui.preview_size()[1])
+
+    def test_an_unreadable_card_says_so_and_refresh_recovers(self):
+        a = self.app
+        self.token("a.jpg")
+        with patch.object(gui.digidice_drive, "list_tokens", side_effect=OSError("device not ready")):
+            self.reload()
+        self.assertEqual(a.card_names, [])
+        self.assertIn("Couldn't read", a.card_message.cget("text"))
+        a.refresh_tokens_btn.invoke()
+        self.drain()
+        self.assertEqual(a.card_names, ["a.jpg"])
+
+    def test_removal_asks_first_and_cancel_keeps_every_file(self):
+        a = self.app
+        for name in ("a.jpg", "b.jpg", "c.jpg"):
+            self.token(name)
+        self.reload()
+        self.pick("a.jpg", "c.jpg")
+        self.assertEqual(a.remove_btn.text, "Remove 2 tokens…")
+        with patch.object(gui.messagebox, "askyesno", return_value=False) as ask:
+            a.remove_btn.invoke()
+            self.drain()
+        question = ask.call_args.args[1]
+        for part in ("a.jpg", "c.jpg", "can't be undone", str(self.drive)):
+            self.assertIn(part, question)
+        self.assertNotIn("b.jpg", question)
+        self.assertEqual(ask.call_args.kwargs["default"], gui.messagebox.NO)
+        self.assertEqual(self.card_files(), ["a.jpg", "b.jpg", "c.jpg"])
+
+    def test_confirmed_removal_deletes_only_the_selection_and_refreshes(self):
+        a = self.app
+        for name in ("a.jpg", "b.jpg", "c.jpg"):
+            self.token(name)
+        self.reload()
+        self.pick("a.jpg", "c.jpg")   # c.jpg's preview has been read: it must still delete
+        with patch.object(gui.messagebox, "askyesno", return_value=True):
+            a.remove_btn.invoke()
+            self.drain()
+        self.assertEqual(self.card_files(), ["b.jpg"])
+        self.assertEqual(a.card_names, ["b.jpg"])
+        self.assertFalse(a.remove_btn.enabled)
+        self.assertIsNone(a.card_image)
+        self.assertIn("Removed 2 of 2 tokens", a.status.cget("text"))
+
+    def test_a_file_that_will_not_delete_is_reported_and_the_rest_go(self):
+        a = self.app
+        for name in ("a.jpg", "b.jpg"):
+            self.token(name)
+        self.reload()
+        self.pick("a.jpg", "b.jpg")
+        real = gui.digidice_drive.remove_token
+        def remove(drive, name):
+            if name == "a.jpg":
+                raise PermissionError("in use")
+            real(drive, name)
+        with patch.object(gui.messagebox, "askyesno", return_value=True), \
+                patch.object(gui.digidice_drive, "remove_token", side_effect=remove):
+            a.remove_btn.invoke()
+            self.drain()
+        self.assertEqual(a.card_names, ["a.jpg"])
+        self.assertEqual(a.selected_tokens(), ["a.jpg"])
+        self.assertIn("Removed 1 of 2 tokens", a.status.cget("text"))
+        self.assertIn("in use", "\n".join(a.log_lines))
+
+    def test_nothing_is_removed_if_the_card_changes_while_the_question_is_up(self):
+        a = self.app
+        self.token("a.jpg")
+        other = self.base / "second-card"
+        (other / "Tokens").mkdir(parents=True)
+        (other / "Tokens" / "a.jpg").write_bytes(b"another card's")
+        self.reload()
+        self.pick("a.jpg")
+        def swap(*args, **kwargs):
+            a.drive_var.set(str(other))
+            self.drain()
+            return True
+        with patch.object(gui.messagebox, "askyesno", side_effect=swap):
+            a.remove_btn.invoke()
+            self.drain()
+        self.assertEqual(self.card_files(), ["a.jpg"])
+        self.assertTrue((other / "Tokens" / "a.jpg").exists())
+        self.assertIn("Nothing was removed", a.status.cget("text"))
+
+    def test_list_follows_uploads_and_the_connection(self):
+        a = self.app
+        a.add_images([self.image("new.png")])
+        self.drain()
+        a.upload_tokens()
+        self.drain()
+        self.assertEqual(a.card_names, ["new.jpg"])
+        a.drive_var.set("")
+        self.drain()
+        self.assertEqual(a.card_names, [])
+        self.assertEqual(a.card_list.size(), 0)
+        self.assertFalse(a.refresh_tokens_btn.enabled)
+        self.assertIn("Connect your DigiDice", a.card_message.cget("text"))
+        a.drive_var.set("Test DigiDice")
+        self.drain()
+        self.assertEqual(a.card_names, ["new.jpg"])
+        self.token("added elsewhere.jpg")
+        a.show_screen(0)
+        a.show_screen(1)
+        self.drain()
+        self.assertEqual(a.card_names, ["added elsewhere.jpg", "new.jpg"])
+
+    def test_token_removal_cannot_reach_outside_the_tokens_folder(self):
+        self.token("a.jpg")
+        outside = self.drive / "keep.jpg"
+        outside.write_bytes(b"keep")
+        for name in ("../keep.jpg", "..\\keep.jpg", str(outside), "app.ver", ""):
+            with self.assertRaises(ValueError, msg=name):
+                gui.digidice_drive.remove_token(str(self.drive), name)
+        self.assertTrue(outside.exists())
+
+    def test_window_follows_the_displays_scaling_and_stays_on_the_screen(self):
+        for scale, screen, expected in (
+                (1.0, (1920, 1080), [(760, 440), (700, 420)]),
+                (1.5, (1366, 768), [(1140, 618), (1050, 618)]),
+                (2.5, (3840, 2160), [(1900, 1100), (1750, 1050)])):
+            with patch.object(digidice_ui, "_scale", scale):
+                self.assertEqual(gui.window_sizes(*screen), expected)
+
+    def test_buttons_are_wide_enough_for_their_captions(self):
+        def buttons(widget):
+            for child in widget.winfo_children():
+                if isinstance(child, gui.Button) and child.pack_info()["fill"] == "none":
+                    yield child
+                yield from buttons(child)
+        found = list(buttons(self.app.root))
+        self.assertGreater(len(found), 8)
+        for button in found:
+            icon = digidice_ui.px(36) if button.text.startswith("↑") else 0
+            caption = button.text[1:].strip() if icon else button.text
+            self.assertLessEqual(button._font.measure(caption) + icon, int(button.cget("width")), button.text)
 
     def test_missing_drive_disables_writes_and_offline_is_clear(self):
         a = self.app
